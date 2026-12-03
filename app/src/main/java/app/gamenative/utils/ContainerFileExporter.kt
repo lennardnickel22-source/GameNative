@@ -14,6 +14,11 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -67,6 +72,118 @@ object ContainerFileExporter {
             }
         }
         ExportResult(copied, failed, relativePath)
+    }
+
+    /**
+     * Export only the installed game's directory, preserving relative paths.
+     * Never follow symlinks into the Wine prefix or other app directories.
+     */
+    suspend fun exportGameZip(
+        context: Context,
+        gameRoot: File,
+        gameName: String,
+        onProgress: (index: Int, count: Int, name: String, copied: Long, total: Long) -> Unit,
+    ): String = withContext(Dispatchers.IO) {
+        val root = gameRoot.canonicalFile
+        val rootPath = root.toPath()
+        if (!root.isDirectory) throw IOException("Game directory is not available")
+        val entries = mutableListOf<File>()
+        Files.walk(rootPath).use { paths ->
+            val iterator = paths.iterator()
+            while (iterator.hasNext()) {
+                currentCoroutineContext().ensureActive()
+                val path = iterator.next()
+                if (path == rootPath) continue
+                if (Files.isSymbolicLink(path) ||
+                    (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) &&
+                        !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                ) {
+                    throw IOException("Unsupported link or special file: ${rootPath.relativize(path)}")
+                }
+                entries.add(path.toFile())
+            }
+        }
+        if (entries.none { it.isFile }) throw IOException("Game directory contains no files")
+
+        val relativePath = destinationLabel(gameName)
+        val name = ContainerFileImporter.sanitizeName(gameName).ifBlank { "game" } + ".zip"
+
+        suspend fun writeZip(output: OutputStream) {
+            ZipOutputStream(output.buffered(COPY_BUFFER_SIZE)).use { zip ->
+                zip.setLevel(Deflater.BEST_SPEED)
+                entries.forEachIndexed { index, file ->
+                    currentCoroutineContext().ensureActive()
+                    val path = file.toPath()
+                    if (Files.isSymbolicLink(path) || !file.canonicalFile.toPath().startsWith(rootPath)) {
+                        throw IOException("File moved outside game directory: ${file.name}")
+                    }
+                    val relative = rootPath.relativize(path).toString().replace(File.separatorChar, '/')
+                    val directory = Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+                    if (!directory && !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                        throw IOException("File no longer available: $relative")
+                    }
+                    val total = if (directory) 0L else file.length()
+                    onProgress(index, entries.size, relative, 0L, total)
+                    val entry = ZipEntry(if (directory) "$relative/" else relative)
+                    entry.time = file.lastModified()
+                    zip.putNextEntry(entry)
+                    if (!directory) {
+                        val written = copyFrom(file, zip) { copied ->
+                            onProgress(index, entries.size, relative, copied, total)
+                        }
+                        verifySize(file, total, written)
+                    }
+                    zip.closeEntry()
+                    onProgress(index, entries.size, relative, total, total)
+                }
+                currentCoroutineContext().ensureActive()
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("Unable to create ZIP download")
+            try {
+                val output = resolver.openOutputStream(uri) ?: throw IOException("Unable to open ZIP download")
+                output.use { writeZip(it) }
+                currentCoroutineContext().ensureActive()
+                val published = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                if (resolver.update(uri, published, null, null) != 1) {
+                    throw IOException("Unable to publish ZIP download")
+                }
+            } catch (e: Throwable) {
+                deleteEntry(context, uri)
+                throw e
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val destDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                relativePath.removePrefix(Environment.DIRECTORY_DOWNLOADS).trimStart('/'),
+            )
+            if (!destDir.isDirectory && !destDir.mkdirs()) {
+                throw IOException("Unable to create ${destDir.absolutePath}")
+            }
+            val target = uniqueTarget(destDir, name)
+            val part = File.createTempFile("export-", ".part", destDir)
+            try {
+                FileOutputStream(part).use { writeZip(it) }
+                currentCoroutineContext().ensureActive()
+                if (!part.renameTo(target)) throw IOException("Unable to publish ZIP")
+            } catch (e: Throwable) {
+                part.delete()
+                throw e
+            }
+            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf("application/zip"), null)
+        }
+        relativePath
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
