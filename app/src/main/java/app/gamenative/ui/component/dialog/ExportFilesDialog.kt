@@ -66,6 +66,7 @@ fun ExportFilesDialog(
     val selectedFiles = remember { mutableStateMapOf<File, Long>() }
     var failedNames by remember { mutableStateOf<List<String>>(emptyList()) }
     var permissionDenied by remember { mutableStateOf(false) }
+    var wholeGamePermission by remember { mutableStateOf(false) }
     val destinationLabel = remember(gameName) { ContainerFileExporter.destinationLabel(gameName) }
 
     var exportJob by remember { mutableStateOf<Job?>(null) }
@@ -109,15 +110,50 @@ fun ExportFilesDialog(
         }
     }
 
+    fun startZipExport() {
+        val root = gameRootDir ?: return
+        if (exporting) return
+        failedNames = emptyList()
+        permissionDenied = false
+        exportCount = 1
+        progressIndex = 0
+        progressFileName = ""
+        progressBytes = 0L
+        progressTotal = -1L
+        exportJob = scope.launch {
+            try {
+                val destination = ContainerFileExporter.exportGameZip(context, root, gameName) { index, count, name, copied, total ->
+                    exportCount = count
+                    progressIndex = index
+                    progressFileName = name
+                    progressBytes = copied
+                    progressTotal = total
+                }
+                SnackbarManager.show(context.getString(R.string.export_game_zip_success, destination))
+            } catch (e: CancellationException) {
+                SnackbarManager.show(context.getString(R.string.export_files_cancelled))
+                throw e
+            } catch (e: Exception) {
+                val message = context.getString(R.string.export_game_zip_error, e.localizedMessage ?: e.javaClass.simpleName)
+                failedNames = listOf(message)
+                SnackbarManager.show(message)
+            } finally {
+                exportJob = null
+                browser.refresh()
+            }
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            startExport()
+            if (wholeGamePermission) startZipExport() else startExport()
         } else {
             permissionDenied = true
         }
     }
 
     val requestExport = {
+        wholeGamePermission = false
         val needsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
             PackageManager.PERMISSION_GRANTED
@@ -125,6 +161,18 @@ fun ExportFilesDialog(
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
             startExport()
+        }
+    }
+
+    val requestZip = {
+        wholeGamePermission = true
+        val needsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needsPermission) {
+            permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            startZipExport()
         }
     }
 
@@ -181,6 +229,22 @@ fun ExportFilesDialog(
                                 }
                             },
                         )
+                    }
+
+                    if (!exporting && gameRootDir != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RingButton(
+                                onClick = requestZip,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(R.string.export_game_zip_button))
+                            }
+                            Text(
+                                text = stringResource(R.string.export_game_zip_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
 
                     if (exporting) {
