@@ -2616,6 +2616,10 @@
     <string name="import_files_no_container">Launch the game once to create its container, then import files.</string>
     <string name="import_files_not_enough_space">Not enough free space: %1$s needed, %2$s available.</string>
     <string name="import_files_failed_header">These files could not be imported:</string>
+    <string name="export_game_zip_button">Export complete game as ZIP</string>
+    <string name="export_game_zip_hint">Copy the installed game directory, including its subfolders, to Downloads. Close the game and pause updates first.</string>
+    <string name="export_game_zip_success">Game ZIP saved in %1$s</string>
+    <string name="export_game_zip_error">ZIP export failed: %1$s</string>
     <string name="export_files_title">Export Files</string>
     <string name="export_files_source">Choose files to export</string>
     <string name="export_files_source_hint">Tick the files you want to copy out of the game\'s container.</string>
