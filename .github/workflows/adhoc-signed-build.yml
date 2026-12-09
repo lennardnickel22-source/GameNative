@@ -173,17 +173,20 @@ jobs:
     - name: Upload Legacy APK
       uses: actions/upload-artifact@v4
       with:
+        retention-days: 3
         name: adhoc-signed-${{ steps.meta.outputs.suffix }}
         path: ${{ github.workspace }}/universal.apk
 
     - name: Upload Modern APK
       uses: actions/upload-artifact@v4
       with:
+        retention-days: 3
         name: adhoc-signed-modern-${{ steps.meta.outputs.suffix }}
         path: ${{ github.workspace }}/universal-modern.apk
 
     - name: Upload Legacy XR APK
       uses: actions/upload-artifact@v4
       with:
+        retention-days: 3
         name: adhoc-signed-legacy-xr-${{ steps.meta.outputs.suffix }}
         path: ${{ github.workspace }}/universal-legacy-xr.apk
