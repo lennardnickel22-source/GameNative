@@ -159,6 +159,7 @@ jobs:
       - name: Upload APKs for next job
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 3
           name: universal-apk
           path: |
             universal.apk
